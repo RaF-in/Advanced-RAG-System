@@ -1,0 +1,159 @@
+Comprehensive Notes: Advanced RAG Inference Pipeline
+1. Overview of the RAG Inference Architecture
+The Retrieval-Augmented Generation (RAG) architecture is fundamentally split into distinct modules: retrieving information, augmenting the prompt, and generating the answer. The retrieval module handles the heavy lifting of wrangling data to ensure the most relevant data points are fetched from the vector database.
++1
+
+The Step-by-Step Inference Flow
+
+User Query: The process begins when a user inputs a query.
+
+
+Query Expansion: The original query is expanded into multiple variations (N queries) to capture different facets and interpretations.
+
+
+Self-querying: The system extracts metadata (like an author's name) from the query to use as search filters.
+
+
+Filtered Vector Search: Using the generated queries and extracted metadata filters, the system searches the vector space to find the top K results for each query.
++1
+
+
+Collecting Results: The results from the N searches are aggregated, creating a broader pool of N×K potentially relevant chunks.
+
+
+Reranking: A neural cross-encoder scores the N×K chunks based on strict relevance to the original query, filtering the list down to the final top K most relevant chunks.
++1
+
+
+Build Prompt & Call LLM: The final K chunks are mapped into a string and combined with a prompt template and the user's query, which is then sent to the LLM.
+
+
+Answer: The LLM generates and returns the final response.
+
+2. Foundational Classes & Interfaces
+Before implementing advanced techniques, a few base Python interfaces are established to standardize the pipeline.
+
+
+PromptTemplateFactory: Standardizes the instantiation of LangChain prompt templates.
+
+
+RAGStep: An interface with a generate() method to standardize advanced steps like query expansion and self-querying. It includes a mock attribute to save LLM API costs during testing.
++1
+
+
+Query & EmbeddedQuery: Domain entities representing the user's input. The Query class stores the content alongside metadata like author_id and author_full_name. The EmbeddedQuery extends this by adding an embedding vector field for the database search.
++3
+
+3. Pre-Retrieval Optimizations
+These steps occur before the system actually searches the vector database.
+
+A. Query Expansion
+
+The Problem: Searching the vector database with a single query embedding only covers a small area of the semantic space. If your single query misses nuances, highly relevant documents might be overlooked.
+The Solution: Use an LLM to generate multiple alternative perspectives of the original question.
++2
+
+Implementation Details:
+
+The QueryExpansion class leverages an LLM (like GPT-4o-mini) with a temperature of 0 for deterministic outputs.
++1
+
+It uses a QueryExpansionTemplate that instructs the LLM to generate expand_to_n variations separated by a specific separator (e.g., #next-question#).
+
+After receiving the LLM's response, the string is split by the separator, and new Query objects are created using the .replace_content() method to retain the original metadata.
++1
+
+Python
+
+# Example Usage of Query Expansion
+query = Query.from_str("Write an article about the best types of advanced RAG methods.")
+query_expander = QueryExpansion()
+# Generates 3 variations of the query
+expanded_queries = query_expander.generate(query, expand_to_n=3) 
+B. Self-Querying
+
+The Problem: You cannot guarantee that an embedding vector will adequately capture specific constraints (like a required tag or author ID) just from the text semantics.
+The Solution: Use an LLM to explicitly extract critical metadata from the query text so it can be used as a hard filter.
++2
+
+Implementation Details:
+
+The SelfQuery class utilizes a few-shot prompt (SelfQueryTemplate) to teach the LLM how to extract user names or IDs.
+
+If no user is found, the LLM returns "none".
+
+If a name is found, it queries the database to find the corresponding UserDocument and assigns the author_id directly to the Query object.
+
+4. Retrieval Optimization
+This step dictates how the system interacts directly with the vector database.
+
+Filtered Vector Search
+
+The Problem: Plain vector searches retrieve context purely based on numerical proximity. This can fetch semantically similar but contextually irrelevant data (e.g., searching "Java" and getting coffee instead of programming). Furthermore, computing similarities across an entire massive database increases latency.
+The Solution: Apply the metadata filters (extracted during Self-Querying) before calculating vector similarities.
++4
+
+Benefits:
+
+
+Accuracy: Eliminates contextually irrelevant documents early.
+
+
+Speed: Reduces the computational overhead by shrinking the search space, drastically improving latency.
+
+Python
+
+# Example: Using Qdrant for Filtered Vector Search
+records = qdrant_connection.search(
+    collection_name="articles",
+    query_vector=query_embedding,
+    limit=3,
+    with_payload=True,
+    query_filter=Filter(
+        must=[
+            FieldCondition(
+                key="author_id",
+                match=MatchValue(value=str("1234")),
+            )
+        ]
+    ),
+)
+5. Post-Retrieval Optimization
+These steps occur after chunks have been pulled from the vector database.
+
+Reranking
+
+The Problem: Retrieving multiple chunks (especially after Query Expansion retrieves N×K chunks) often pulls in irrelevant noise. Pushing all this noise to the LLM increases costs, wastes prompt space, and confuses the model (which suffers from bias toward the very beginning and end of long contexts).
+The Solution: Reorder the retrieved chunks based on their strict relevance to the original query.
++3
+
+Implementation Details:
+
+Instead of relying on fast but broad cosine similarity, reranking uses a heavily accurate Neural Cross-Encoder model.
+
+The Reranker class combines the original query and each chunk into pairs, feeding them to the cross-encoder.
++1
+
+The model returns a relevance score between 0 and 1.
+
+The system sorts the N×K chunks in descending order based on this score and truncates the list to strictly keep the top K chunks.
++1
+
+Python
+
+# The Reranking Logic inside Reranker.generate()
+# 1. Create pairs of the query and each chunk
+query_doc_tuples = [(query.content, chunk.content) for chunk in chunks]
+
+# 2. Score using Cross-Encoder
+scores = self._model(query_doc_tuples)
+
+# 3. Zip scores with chunks and sort descending
+scored_query_doc_tuples = list(zip(scores, chunks, strict=False))
+scored_query_doc_tuples.sort(key=lambda x: x[0], reverse=True)
+
+# 4. Keep top K and return
+reranked_documents = scored_query_doc_tuples[:keep_top_k]
+return [doc for _, doc in reranked_documents]
+To manage resources efficiently, the Cross-Encoder is wrapped in a CrossEncoderModelSingleton class. This ensures only a single instance of the model is loaded into memory for the entire application, and creates an abstraction layer so the underlying model can be easily swapped in the future.
++2

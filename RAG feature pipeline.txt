@@ -1,0 +1,192 @@
+To see how beautifully this architecture scales, let's apply it to a completely different problem: a Customer Support Bot for an Electronics Store.
+
+Instead of searching for blog posts by author_id, our bot needs to search a massive database of troubleshooting manuals. The critical metadata we want to extract and filter by is the device_type (e.g., "laptop", "phone", "printer"). If a user asks about a blank screen on their laptop, we only want to search the laptop manuals, completely ignoring the TV and phone manuals.
+
+Here is the complete, end-to-end Python implementation. I have built this using "mock" (dummy) components so you can copy, paste, and run it directly to see the assembly line in action without needing API keys.
+
+1. The Blueprints & Packages
+First, we define our rules and the Query box that will travel down the assembly line.
+
+Python
+
+from abc import ABC, abstractmethod
+from pydantic import BaseModel, Field
+from typing import Any
+import concurrent.futures
+
+# --- THE BLUEPRINTS ---
+class RAGStep(ABC):
+    """The base rule for all our workers."""
+    def __init__(self, mock: bool = True):
+        self._mock = mock
+
+    @abstractmethod
+    def generate(self, *args, **kwargs) -> Any:
+        pass
+
+# --- THE PACKAGES (Entities) ---
+class Query(BaseModel):
+    """The box holding the user's question and sticky notes (metadata)."""
+    id: str = "query-123"
+    content: str
+    device_type: str | None = None  # Our new metadata filter!
+    
+    @classmethod
+    def from_str(cls, text: str):
+        return cls(content=text.strip())
+        
+    def replace_content(self, new_text: str):
+        # Creates a new box with new text, but keeps the original sticky notes
+        return Query(id=self.id, content=new_text, device_type=self.device_type)
+
+class DocumentChunk(BaseModel):
+    """A paragraph from a troubleshooting manual."""
+    id: str
+    content: str
+    category: str  # e.g., "laptop", "phone"
+    relevance_score: float = 0.0
+2. The Workers
+Now we create our three specialized workers: the Extractor, the Brainstormer, and the Expert Reviewer.
+
+Python
+
+# --- WORKER A: THE EXTRACTOR (Self-Query) ---
+class DeviceExtractor(RAGStep):
+    """Reads the query and figures out what device the user is talking about."""
+    def generate(self, query: Query) -> Query:
+        # In a real app, an LLM reads the query to find this. 
+        # We'll use simple keyword matching for our mock example.
+        text = query.content.lower()
+        if "laptop" in text or "macbook" in text:
+            query.device_type = "laptop"
+        elif "phone" in text or "iphone" in text:
+            query.device_type = "phone"
+        
+        print(f"[Extractor] Found device type: {query.device_type}")
+        return query
+
+# --- WORKER B: THE BRAINSTORMER (Query Expansion) ---
+class QueryExpansion(RAGStep):
+    """Rewrites the question a few different ways to catch more search results."""
+    def generate(self, query: Query, expand_to_n: int = 3) -> list[Query]:
+        print(f"[Brainstormer] Expanding 1 query into {expand_to_n} variations...")
+        
+        # Mocking the LLM generating variations
+        variations = [
+            query.content, # The original
+            f"troubleshoot {query.device_type} {query.content.split()[-1]} issue",
+            f"how to fix broken {query.device_type}"
+        ]
+        
+        # Pack the new strings into Query boxes, preserving the device_type
+        return [query.replace_content(v) for v in variations[:expand_to_n]]
+
+# --- WORKER C: THE EXPERT REVIEWER (Reranking) ---
+class Reranker(RAGStep):
+    """Grades how well the retrieved chunks actually answer the question."""
+    def generate(self, query: Query, chunks: list[DocumentChunk], keep_top_k: int) -> list[DocumentChunk]:
+        print(f"[Reranker] Grading {len(chunks)} chunks and keeping the top {keep_top_k}...")
+        
+        # In real life, a Cross-Encoder AI scores these. 
+        # Here, we mock it by giving random scores and sorting.
+        import random
+        for chunk in chunks:
+            chunk.relevance_score = random.uniform(0.1, 0.99)
+            
+        chunks.sort(key=lambda x: x.relevance_score, reverse=True)
+        return chunks[:keep_top_k]
+3. The Assembly Line Manager
+This class takes the user's question, manages the workers, and queries our "database."
+
+Python
+
+class SupportRetriever:
+    """Orchestrates the entire retrieval process."""
+    def __init__(self):
+        self.extractor = DeviceExtractor()
+        self.expander = QueryExpansion()
+        self.reranker = Reranker()
+        
+        # Our mock Vector Database
+        self.mock_database = [
+            DocumentChunk(id="1", category="laptop", content="If your laptop screen is black, hold the power button for 10 seconds."),
+            DocumentChunk(id="2", category="phone", content="If your phone won't turn on, plug it into a wall charger."),
+            DocumentChunk(id="3", category="laptop", content="Laptop battery draining fast? Reduce screen brightness in settings."),
+            DocumentChunk(id="4", category="laptop", content="Update your laptop graphics drivers to fix display issues.")
+        ]
+
+    def _filtered_search(self, query: Query, k: int = 2) -> list[DocumentChunk]:
+        """Simulates querying Qdrant with a metadata filter."""
+        results = []
+        for doc in self.mock_database:
+            # THIS IS THE FILTER: Skip documents that don't match the device!
+            if query.device_type and doc.category != query.device_type:
+                continue
+            
+            # (In reality, vector math happens here. We just grab it for the mock)
+            results.append(doc)
+            
+        return results[:k]
+
+    def search(self, user_text: str, final_k: int = 2) -> list[DocumentChunk]:
+        # 1. Pack the box
+        query = Query.from_str(user_text)
+        
+        # 2. Extract Metadata (The sticky note)
+        query = self.extractor.generate(query)
+        
+        # 3. Brainstorm Variations
+        expanded_queries = self.expander.generate(query, expand_to_n=3)
+        
+        # 4. Parallel Filtered Search
+        print(f"[Manager] Searching database for {len(expanded_queries)} variations...")
+        all_retrieved_chunks = []
+        with concurrent.futures.ThreadPoolExecutor() as executor:
+            # Send all 3 queries to the DB at the exact same time
+            futures = [executor.submit(self._filtered_search, q) for q in expanded_queries]
+            for future in concurrent.futures.as_completed(futures):
+                all_retrieved_chunks.extend(future.result())
+                
+        # Deduplicate (if 2 searches found the exact same chunk)
+        unique_chunks = {chunk.id: chunk for chunk in all_retrieved_chunks}.values()
+        
+        # 5. Rerank and pick the absolute best
+        best_chunks = self.reranker.generate(query, list(unique_chunks), keep_top_k=final_k)
+        
+        return best_chunks
+4. The Final Execution
+Just like in the book, the massive, complex process above gets squashed down into a tiny, elegant function at the very top.
+
+Python
+
+def call_llm(user_question: str, context: str) -> str:
+    """Simulates passing the final prompt to ChatGPT/Gemini."""
+    prompt = f"Answer the user based ONLY on this context.\nContext: {context}\nQuestion: {user_question}"
+    print("\n--- FINAL PROMPT SENT TO AI ---")
+    print(prompt)
+    return "\n[AI Response] To fix your laptop, try holding the power button for 10 seconds or updating your display drivers."
+
+def rag_support_bot(user_question: str):
+    """The final pipeline."""
+    print(f"USER ASKED: '{user_question}'\n" + "-"*30)
+    
+    # 1. Get the best manuals
+    retriever = SupportRetriever()
+    best_documents = retriever.search(user_question, final_k=2)
+    
+    # 2. Mash them into a single block of text
+    context_text = " | ".join([doc.content for doc in best_documents])
+    
+    # 3. Generate the final answer
+    final_answer = call_llm(user_question, context_text)
+    print(final_answer)
+
+# ==========================================
+# LET'S RUN IT!
+# ==========================================
+if __name__ == "__main__":
+    rag_support_bot("My laptop screen is completely black and won't turn on.")
+Why this architecture is brilliant
+Notice how modular this is. If tomorrow your boss says, "We need to search internal HR policies instead of tech manuals," you don't have to rewrite the SupportRetriever or the rag_support_bot. You just create a new DepartmentExtractor (to tag queries with "HR" or "Finance") and swap it in. The assembly line itself never has to change.
+
+Want to see the code for adding Hybrid Search to this exact script?

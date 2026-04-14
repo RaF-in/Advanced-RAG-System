@@ -1,0 +1,15 @@
+I am building a RAG system based on handbook concepts. 
+On a very high level I want to build a web application, where users can uploaded pdfs, paste texts, videos, youtube video links, images, blog post link, repo link, google drive link. 
+And my web app will process them for RAG and save the embedded documents in vector db. 
+After that users can chat with my web app regarding the documents they have uploaded. 
+For starter I want user to upload pdf or texts and once I can see a working app, I will gradually support other file formats like videos, youtube videos, blog post, repo link etc. 
+Also in later phases I want to give user ability to translate any non english videos to english or any non english documents to english so that they can be processe in vector db in english
+So for feature pipe line I want to follow a similar stucture mentioned in RAG feature pipeline.txt and for inference I want to follow same concepts mentioned in RAG inference pipeline.txt.
+Also in later phases I want to improve the RAG functionalities by adding Corrective RAG and self RAG concepts together.  
+Also in the later phases I want my web app or backend to act as mcp server and can be integrated with any mcp client so that user's can query from anywhere they want 
+I want my system to be 100% production grade and implemented like how real world current applications are made like notebookLm
+My favorite tech statck for now is React, langgraph, fastapi, dotnet core web api, kubernetes, Qdrant or any other vector db
+Also in the later phases I want to implement login functionalities for users and jwt authentication and authorization, rate limiting, load balancing, vulnerability prevention
+I don't have plan to deploy my system now but definitely I will do later. For that I want my systems to be kubernetes ready. 
+So it is for my purpose at the moment and definite want to build it as a SASS in future 
+
